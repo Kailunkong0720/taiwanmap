@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台灣互動式行政區地圖 Demo｜taiwan-atlas</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- Google Fonts: Inter & Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+
+  <!-- D3.js v7 & TopoJSON Client -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans TC', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    /* 自訂捲軸樣式，讓側邊欄清單更精緻 */
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background-color: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background-color: #94a3b8;
+    }
+
+    /* 地圖路徑基本過渡與互動 */
+    .map-path {
+      vector-effect: non-scaling-stroke;
+      transition: fill 0.18s ease, stroke 0.18s ease, stroke-width 0.18s ease, opacity 0.2s ease;
+      cursor: pointer;
+    }
+    .map-path-county {
+      stroke: #ffffff;
+      stroke-width: 1px;
+    }
+    .map-path-county:hover {
+      fill: #0ea5e9;
+      stroke: #0369a1;
+      stroke-width: 1.4px;
+    }
+    .map-path-town {
+      stroke: #ffffff;
+      stroke-width: 0.7px;
+    }
+    .map-path-town:hover {
+      fill: #0284c7;
+      stroke: #0f172a;
+      stroke-width: 1.2px;
+    }
+    .map-path-town-all {
+      stroke: #94a3b8;
+      stroke-width: 0.35px;
+    }
+    .map-path-town-all:hover {
+      fill: #0ea5e9;
+      stroke: #0f172a;
+      stroke-width: 1px;
+    }
+    .map-path-dimmed {
+      opacity: 0.28;
+    }
+    .map-path-selected {
+      fill: #38bdf8;
+      stroke: #0369a1;
+      stroke-width: 1.5px;
+    }
+    /* 縣市邊界裝飾層（在下鑽模式或全區網格模式時覆蓋） */
+    .county-border-overlay {
+      fill: none;
+      stroke: #334155;
+      stroke-width: 0.9px;
+      vector-effect: non-scaling-stroke;
+      pointer-events: none;
+      opacity: 0.55;
+    }
+
+    /* 載入動畫 */
+    @keyframes spin-slow {
+      to { transform: rotate(360deg); }
+    }
+    .spinner {
+      animation: spin-slow 0.9s linear infinite;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen flex flex-col">
+
+  <!-- 頂部導覽列 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shadow-sm shrink-0">
+          <!-- 地圖圖示 SVG -->
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold text-slate-900 leading-tight">台灣互動式行政區地圖</h1>
+          <p class="text-xs text-slate-500">資料來源：taiwan-atlas（jsDelivr CDN）｜已預投影 Mercator 10t</p>
+        </div>
+      </div>
+
+      <!-- 模式切換開關與返回按鈕 -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+        <!-- 切換開關：依縣市下鑽 / 直接顯示全台所有行政區網格 -->
+        <label class="inline-flex items-center gap-2.5 bg-slate-100 hover:bg-slate-200/70 transition-colors px-3 py-1.5 rounded-xl cursor-pointer select-none border border-slate-200">
+          <input type="checkbox" id="toggleAllTowns" class="sr-only peer" />
+          <div class="relative w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
+          <span class="text-xs sm:text-sm font-medium text-slate-700">顯示全台行政區網格</span>
+        </label>
+
+        <button id="btnReset" class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400 active:scale-[0.98] transition shadow-sm">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+          </svg>
+          返回全台縣市
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主要內容區 -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+    <!-- 左側/上方：地圖卡片畫布 (8 欄) -->
+    <section class="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+      <!-- 卡片頂部：麵包屑導覽與操作提示 -->
+      <div class="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+        <nav aria-label="Breadcrumb" class="flex items-center gap-1.5 text-sm">
+          <button id="breadcrumbRoot" class="font-medium text-sky-600 hover:text-sky-700 hover:underline transition">
+            全台
+          </button>
+          <span id="breadcrumbSep" class="hidden text-slate-400">/</span>
+          <span id="breadcrumbCurrent" class="hidden font-semibold text-slate-800"></span>
+        </nav>
+
+        <div class="flex items-center gap-2">
+          <span id="viewBadge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-sky-100 text-sky-700 border border-sky-200">
+            縣市層
+          </span>
+        </div>
+      </div>
+
+      <!-- 地圖 SVG 容器 -->
+      <div id="mapContainer" class="relative w-full h-[460px] sm:h-[580px] lg:h-[640px] bg-gradient-to-b from-sky-50/50 to-slate-50 overflow-hidden select-none">
+        
+        <!-- 載入中提示 Overlay -->
+        <div id="loadingOverlay" class="absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/90 backdrop-blur-sm transition-opacity duration-300">
+          <div class="w-10 h-10 border-4 border-sky-200 border-t-sky-500 rounded-full spinner mb-3"></div>
+          <p class="text-sm font-medium text-slate-700">正在從 jsDelivr CDN 載入圖資…</p>
+          <p class="text-xs text-slate-400 mt-1">counties-mercator-10t.json &amp; towns-mercator-10t.json</p>
+        </div>
+
+        <!-- 錯誤提示 Overlay -->
+        <div id="errorOverlay" class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/95 p-6 text-center">
+          <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-3">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
+          <h3 class="text-base font-bold text-slate-900">圖資載入失敗</h3>
+          <p id="errorMessage" class="text-sm text-slate-500 mt-1 max-w-md">無法從 CDN 取得 TopoJSON 檔案，請檢查網路連線或稍後再試。</p>
+          <button id="btnRetry" class="mt-4 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-sm font-medium transition shadow-sm">
+            重新載入
+          </button>
+        </div>
+
+        <!-- D3 繪製目標 SVG -->
+        <svg id="mapSvg" class="w-full h-full block"></svg>
+
+        <!-- 左下角操作提示標籤 -->
+        <div class="pointer-events-none absolute bottom-3 left-3 bg-white/85 backdrop-blur-sm border border-slate-200/80 rounded-xl px-3 py-1.5 shadow-sm">
+          <p id="hintText" class="text-xs text-slate-600">提示：點擊任一縣市可平滑下鑽檢視轄下行政區</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右側：資訊側邊欄 (4 欄) -->
+    <aside class="lg:col-span-4 flex flex-col gap-4">
+      
+      <!-- 統計資訊卡片 -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
+        <h2 class="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-sky-500"></span>
+          目前檢視摘要
+        </h2>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="rounded-xl bg-slate-50 border border-slate-100 p-3">
+            <p class="text-xs text-slate-500">目前圖層</p>
+            <p id="statLayer" class="text-sm sm:text-base font-bold text-slate-800 mt-0.5">全台縣市層</p>
+          </div>
+          <div class="rounded-xl bg-slate-50 border border-slate-100 p-3">
+            <p id="statCountLabel" class="text-xs text-slate-500">顯示數量</p>
+            <p id="statCount" class="text-sm sm:text-base font-bold text-sky-600 mt-0.5">--</p>
+          </div>
+        </div>
+
+        <div class="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+          <span>全台縣市總數：<strong id="totalCounties" class="text-slate-700">--</strong></span>
+          <span>全台行政區總數：<strong id="totalTowns" class="text-slate-700">--</strong></span>
+        </div>
+      </div>
+
+      <!-- 行政區 / 縣市清單卡片 -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col max-h-[480px]">
+        <div class="p-4 border-b border-slate-100">
+          <div class="flex items-center justify-between mb-2.5">
+            <h2 id="listTitle" class="text-sm font-bold text-slate-900">縣市清單</h2>
+            <span id="listBadge" class="text-xs font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">0</span>
+          </div>
+          <!-- 搜尋過濾框 -->
+          <div class="relative">
+            <svg class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+            <input
+              type="text"
+              id="searchInput"
+              placeholder="搜尋名稱或代碼…"
+              class="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
+            />
+          </div>
+        </div>
+
+        <ul id="regionList" class="divide-y divide-slate-100 overflow-y-auto custom-scrollbar flex-1 p-1.5">
+          <li class="py-8 text-center text-sm text-slate-400">資料載入中…</li>
+        </ul>
+      </div>
+
+    </aside>
+  </main>
+
+  <!-- 浮動 Tooltip -->
+  <div
+    id="tooltip"
+    class="fixed z-50 pointer-events-none opacity-0 transition-opacity duration-150 bg-slate-900/95 text-white rounded-xl px-3.5 py-2.5 shadow-xl border border-slate-700/60 max-w-xs"
+    style="left: 0; top: 0;"
+  >
+    <div id="tooltipTitle" class="text-sm font-bold leading-snug"></div>
+    <div id="tooltipSubtitle" class="text-xs text-sky-300 mt-0.5 hidden"></div>
+    <div id="tooltipCode" class="text-[11px] text-slate-300 font-mono mt-1"></div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 圖資常數與應用程式狀態
+    // =========================================================================
+    const URL_COUNTIES = 'https://cdn.jsdelivr.net/npm/taiwan-atlas/counties-mercator-10t.json';
+    const URL_TOWNS = 'https://cdn.jsdelivr.net/npm/taiwan-atlas/towns-mercator-10t.json';
+
+    const state = {
+      countiesGeo: null,       // GeoJSON FeatureCollection (縣市)
+      townsGeo: null,          // GeoJSON FeatureCollection (行政區)
+      countyMesh: null,        // TopoJSON mesh (縣市邊界裝飾)
+      selectedCounty: null,    // 目前下鑽選中的縣市 Feature
+      showAllTowns: false,     // 是否開啟「直接顯示全台所有行政區網格」
+      searchQuery: '',         // 側邊欄搜尋關鍵字
+      currentTransform: { x: 0, y: 0, k: 1 }, // 目前 SVG g 的縮放位移
+    };
+
+    // DOM 元素參照
+    const el = {
+      mapContainer: document.getElementById('mapContainer'),
+      mapSvg: document.getElementById('mapSvg'),
+      loadingOverlay: document.getElementById('loadingOverlay'),
+      errorOverlay: document.getElementById('errorOverlay'),
+      errorMessage: document.getElementById('errorMessage'),
+      btnRetry: document.getElementById('btnRetry'),
+      btnReset: document.getElementById('btnReset'),
+      toggleAllTowns: document.getElementById('toggleAllTowns'),
+      breadcrumbRoot: document.getElementById('breadcrumbRoot'),
+      breadcrumbSep: document.getElementById('breadcrumbSep'),
+      breadcrumbCurrent: document.getElementById('breadcrumbCurrent'),
+      viewBadge: document.getElementById('viewBadge'),
+      hintText: document.getElementById('hintText'),
+      statLayer: document.getElementById('statLayer'),
+      statCountLabel: document.getElementById('statCountLabel'),
+      statCount: document.getElementById('statCount'),
+      totalCounties: document.getElementById('totalCounties'),
+      totalTowns: document.getElementById('totalTowns'),
+      listTitle: document.getElementById('listTitle'),
+      listBadge: document.getElementById('listBadge'),
+      searchInput: document.getElementById('searchInput'),
+      regionList: document.getElementById('regionList'),
+      tooltip: document.getElementById('tooltip'),
+      tooltipTitle: document.getElementById('tooltipTitle'),
+      tooltipSubtitle: document.getElementById('tooltipSubtitle'),
+      tooltipCode: document.getElementById('tooltipCode'),
+    };
+
+    // D3 SVG 群組架構
+    const svg = d3.select('#mapSvg');
+    const zoomGroup = svg.append('g').attr('class', 'zoom-group');
+    const baseLayer = zoomGroup.append('g').attr('class', 'layer-base');
+    const borderLayer = zoomGroup.append('g').attr('class', 'layer-borders');
+
+    // 重要：mercator-10t.json 已經是預投影平面座標，使用 d3.geoPath(null) 不要重複套用 geoMercator
+    const pathGenerator = d3.geoPath(null);
+
+    // 縣市與行政區配色盤（清爽的藍綠色系交替，增強邊界辨識度）
+    const countyColors = ['#bae6fd', '#a7f3d0', '#bfdbfe', '#cbd5e1', '#99f6e4', '#dbeafe'];
+    const townColors = ['#e0f2fe', '#bae6fd', '#ccfbf1', '#e2e8f0', '#dbeafe', '#d1fae5'];
+
+    // =========================================================================
+    // 2. 容錯欄位讀取工具（相容常見屬性名稱）
+    // =========================================================================
+    function getCountyName(feature) {
+      const p = feature?.properties || {};
+      return p.COUNTYNAME || p.countyname || p.COUNTY_NAME || p.name || p.NAME || '未命名縣市';
+    }
+
+    function getCountyCode(feature) {
+      const p = feature?.properties || {};
+      return p.COUNTYCODE || p.countycode || p.COUNTY_ID || p.COUNTYID || p.id || '';
+    }
+
+    function getTownName(feature) {
+      const p = feature?.properties || {};
+      return p.TOWNNAME || p.townname || p.TOWN_NAME || p.name || p.NAME || '未命名行政區';
+    }
+
+    function getTownCode(feature) {
+      const p = feature?.properties || {};
+      return p.TOWNCODE || p.towncode || p.TOWN_ID || p.TOWNID || p.id || '';
+    }
+
+    /**
+     * 判斷某個鄉鎮 Feature 是否屬於指定縣市 Feature
+     * 優先比對代碼（COUNTYCODE / COUNTYID），次之比對名稱（COUNTYNAME，處理臺/台差異）
+     */
+    function isTownInCounty(townFeature, countyFeature) {
+      const tCode = String(getCountyCode(townFeature)).trim();
+      const cCode = String(getCountyCode(countyFeature)).trim();
+      if (tCode && cCode) {
+        return tCode === cCode;
+      }
+      const normalize = (str) => String(str).replace(/台/g, '臺').trim();
+      return normalize(getCountyName(townFeature)) === normalize(getCountyName(countyFeature));
+    }
+
+    // 動態取得 TopoJSON objects 中的第一個 key，避免硬編碼錯誤
+    function extractGeoJSON(topology) {
+      const objectKeys = Object.keys(topology?.objects || {});
+      if (objectKeys.length === 0) {
+        throw new Error('TopoJSON 檔案中找不到任何物件圖層。');
+      }
+      const firstKey = objectKeys[0];
+      return {
+        key: firstKey,
+        geo: topojson.feature(topology, topology.objects[firstKey]),
+      };
+    }
+
+    // =========================================================================
+    // 3. 載入 TopoJSON 圖資
+    // =========================================================================
+    async function loadData() {
+      el.loadingOverlay.classList.remove('hidden', 'opacity-0');
+      el.errorOverlay.classList.add('hidden');
+
+      try {
+        const [countiesTopo, townsTopo] = await Promise.all([
+          d3.json(URL_COUNTIES),
+          d3.json(URL_TOWNS),
+        ]);
+
+        const countiesExtracted = extractGeoJSON(countiesTopo);
+        const townsExtracted = extractGeoJSON(townsTopo);
+
+        state.countiesGeo = countiesExtracted.geo;
+        state.townsGeo = townsExtracted.geo;
+
+        // 取出縣市外框 mesh 作為裝飾邊界
+        state.countyMesh = topojson.mesh(
+          countiesTopo,
+          countiesTopo.objects[countiesExtracted.key],
+          (a, b) => a !== b
+        );
+
+        // 更新總數統計
+        el.totalCounties.textContent = `${state.countiesGeo.features.length} 個`;
+        el.totalTowns.textContent = `${state.townsGeo.features.length} 個`;
+
+        // 首次繪製
+        renderMap(false);
+        updateUIState();
+
+        // 淡出 loading overlay
+        el.loadingOverlay.classList.add('opacity-0');
+        setTimeout(() => el.loadingOverlay.classList.add('hidden'), 300);
+      } catch (err) {
+        console.error('載入圖資失敗：', err);
+        el.loadingOverlay.classList.add('hidden');
+        el.errorMessage.textContent = `錯誤訊息：${err.message || '無法連線至 jsDelivr CDN'}`;
+        el.errorOverlay.classList.remove('hidden');
+      }
+    }
+
+    // =========================================================================
+    // 4. 計算自動貼合視窗的縮放與位移 (fitSize / fitExtent)
+    // =========================================================================
+    function getContainerSize() {
+      const rect = el.mapContainer.getBoundingClientRect();
+      return {
+        width: Math.max(rect.width, 300),
+        height: Math.max(rect.height, 300),
+      };
+    }
+
+    /**
+     * 根據目標 GeoJSON Feature 或 FeatureCollection 計算置中且保留 padding 的 transform
+     */
+    function computeFitTransform(targetGeo, padding = 28) {
+      const { width, height } = getContainerSize();
+      svg.attr('viewBox', `0 0 ${width} ${height}`);
+
+      // 使用 d3.geoPath(null).bounds 取得已投影座標的邊界框 [[x0, y0], [x1, y1]]
+      const bounds = pathGenerator.bounds(targetGeo);
+      const dx = bounds[1][0] - bounds[0][0];
+      const dy = bounds[1][1] - bounds[0][1];
+      const cx = (bounds[0][0] + bounds[1][0]) / 2;
+      const cy = (bounds[0][1] + bounds[1][1]) / 2;
+
+      if (!Number.isFinite(dx) || !Number.isFinite(dy) || dx === 0 || dy === 0) {
+        return { x: 0, y: 0, k: 1 };
+      }
+
+      const scale = Math.min((width - padding * 2) / dx, (height - padding * 2) / dy);
+      const translateX = width / 2 - scale * cx;
+      const translateY = height / 2 - scale * cy;
+
+      return { x: translateX, y: translateY, k: scale };
+    }
+
+    // =========================================================================
+    // 5. Tooltip 互動
+    // =========================================================================
+    function showTooltip(event, title, subtitle, code) {
+      el.tooltipTitle.textContent = title;
+
+      if (subtitle) {
+        el.tooltipSubtitle.textContent = subtitle;
+        el.tooltipSubtitle.classList.remove('hidden');
+      } else {
+        el.tooltipSubtitle.classList.add('hidden');
+      }
+
+      el.tooltipCode.textContent = code ? `代碼：${code}` : '代碼：無';
+      el.tooltip.classList.remove('opacity-0');
+      moveTooltip(event);
+    }
+
+    function moveTooltip(event) {
+      const offset = 14;
+      const tooltipRect = el.tooltip.getBoundingClientRect();
+      let left = event.clientX + offset;
+      let top = event.clientY + offset;
+
+      // 防止超出螢幕右側與下方
+      if (left + tooltipRect.width > window.innerWidth - 12) {
+        left = event.clientX - tooltipRect.width - offset;
+      }
+      if (top + tooltipRect.height > window.innerHeight - 12) {
+        top = event.clientY - tooltipRect.height - offset;
+      }
+
+      el.tooltip.style.left = `${left}px`;
+      el.tooltip.style.top = `${top}px`;
+    }
+
+    function hideTooltip() {
+      el.tooltip.classList.add('opacity-0');
+    }
+
+    // =========================================================================
+    // 6. 核心地圖渲染函式
+    // =========================================================================
+    function renderMap(animate = true) {
+      if (!state.countiesGeo || !state.townsGeo) return;
+
+      const duration = animate ? 650 : 0;
+
+      // 清空舊圖層
+      baseLayer.selectAll('*').remove();
+      borderLayer.selectAll('*').remove();
+
+      let fitTarget;
+
+      if (state.showAllTowns) {
+        // 模式 A：直接顯示全台所有行政區網格
+        fitTarget = state.countiesGeo;
+
+        baseLayer
+          .selectAll('path.town-all')
+          .data(state.townsGeo.features)
+          .join('path')
+          .attr('class', 'map-path map-path-town-all')
+          .attr('data-code', (d) => getTownCode(d))
+          .attr('d', pathGenerator)
+          .attr('fill', (d, i) => townColors[i % townColors.length])
+          .on('mouseenter', (event, d) => {
+            showTooltip(
+              event,
+              getTownName(d),
+              `所屬縣市：${getCountyName(d)}`,
+              getTownCode(d)
+            );
+          })
+          .on('mousemove', moveTooltip)
+          .on('mouseleave', hideTooltip);
+
+        // 疊加縣市邊界方便辨識
+        borderLayer
+          .append('path')
+          .datum(state.countyMesh)
+          .attr('class', 'county-border-overlay')
+          .attr('d', pathGenerator);
+
+      } else if (state.selectedCounty) {
+        // 模式 B：下鑽檢視單一縣市轄下的行政區
+        const county = state.selectedCounty;
+        const filteredTowns = state.townsGeo.features.filter((t) =>
+          isTownInCounty(t, county)
+        );
+        fitTarget = county;
+
+        // 繪製其他縣市作為淡化背景參考
+        baseLayer
+          .selectAll('path.county-bg')
+          .data(state.countiesGeo.features.filter((c) => getCountyCode(c) !== getCountyCode(county)))
+          .join('path')
+          .attr('class', 'map-path map-path-county map-path-dimmed')
+          .attr('d', pathGenerator)
+          .attr('fill', '#cbd5e1')
+          .on('click', (event, d) => {
+            drillDownToCounty(d);
+          })
+          .on('mouseenter', (event, d) => {
+            showTooltip(event, getCountyName(d), '點擊切換至此縣市', getCountyCode(d));
+          })
+          .on('mousemove', moveTooltip)
+          .on('mouseleave', hideTooltip);
+
+        // 繪製目前縣市轄下的行政區
+        baseLayer
+          .selectAll('path.town-active')
+          .data(filteredTowns)
+          .join('path')
+          .attr('class', 'map-path map-path-town')
+          .attr('data-code', (d) => getTownCode(d))
+          .attr('d', pathGenerator)
+          .attr('fill', (d, i) => townColors[i % townColors.length])
+          .on('mouseenter', (event, d) => {
+            showTooltip(
+              event,
+              getTownName(d),
+              `所屬縣市：${getCountyName(county)}`,
+              getTownCode(d)
+            );
+          })
+          .on('mousemove', moveTooltip)
+          .on('mouseleave', hideTooltip);
+
+        // 高亮目前縣市外框
+        borderLayer
+          .append('path')
+          .datum(county)
+          .attr('fill', 'none')
+          .attr('stroke', '#0369a1')
+          .attr('stroke-width', '1.8px')
+          .attr('vector-effect', 'non-scaling-stroke')
+          .attr('pointer-events', 'none')
+          .attr('d', pathGenerator);
+
+      } else {
+        // 模式 C：預設全台縣市層
+        fitTarget = state.countiesGeo;
+
+        baseLayer
+          .selectAll('path.county')
+          .data(state.countiesGeo.features)
+          .join('path')
+          .attr('class', 'map-path map-path-county')
+          .attr('data-code', (d) => getCountyCode(d))
+          .attr('d', pathGenerator)
+          .attr('fill', (d, i) => countyColors[i % countyColors.length])
+          .on('click', (event, d) => {
+            drillDownToCounty(d);
+          })
+          .on('mouseenter', (event, d) => {
+            showTooltip(event, getCountyName(d), '點擊下鑽檢視行政區', getCountyCode(d));
+          })
+          .on('mousemove', moveTooltip)
+          .on('mouseleave', hideTooltip);
+      }
+
+      // 套用平滑縮放過渡
+      const targetTransform = computeFitTransform(fitTarget, state.selectedCounty ? 36 : 24);
+      state.currentTransform = targetTransform;
+
+      zoomGroup
+        .transition()
+        .duration(duration)
+        .ease(d3.easeCubicOut)
+        .attr('transform', `translate(${targetTransform.x}, ${targetTransform.y}) scale(${targetTransform.k})`);
+    }
+
+    // =========================================================================
+    // 7. 互動狀態切換與側邊欄清單更新
+    // =========================================================================
+    function drillDownToCounty(countyFeature) {
+      state.selectedCounty = countyFeature;
+      state.searchQuery = '';
+      el.searchInput.value = '';
+      hideTooltip();
+      renderMap(true);
+      updateUIState();
+    }
+
+    function resetToAllCounties() {
+      state.selectedCounty = null;
+      state.showAllTowns = false;
+      el.toggleAllTowns.checked = false;
+      state.searchQuery = '';
+      el.searchInput.value = '';
+      hideTooltip();
+      renderMap(true);
+      updateUIState();
+    }
+
+    function updateUIState() {
+      if (!state.countiesGeo || !state.townsGeo) return;
+
+      if (state.showAllTowns) {
+        el.viewBadge.textContent = '全台行政區網格';
+        el.viewBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200';
+        el.statLayer.textContent = '全台行政區層';
+        el.statCountLabel.textContent = '行政區數量';
+        el.statCount.textContent = `${state.townsGeo.features.length} 個`;
+        el.hintText.textContent = '提示：目前為全台行政區網格模式，可滑鼠移入檢視詳情';
+        el.listTitle.textContent = '全台行政區清單';
+
+        el.breadcrumbSep.classList.remove('hidden');
+        el.breadcrumbCurrent.classList.remove('hidden');
+        el.breadcrumbCurrent.textContent = '所有行政區';
+        el.btnReset.classList.remove('hidden');
+
+      } else if (state.selectedCounty) {
+        const countyName = getCountyName(state.selectedCounty);
+        const townCount = state.townsGeo.features.filter((t) =>
+          isTownInCounty(t, state.selectedCounty)
+        ).length;
+
+        el.viewBadge.textContent = '行政區層 (下鑽)';
+        el.viewBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-700 border border-indigo-200';
+        el.statLayer.textContent = `${countyName} 行政區`;
+        el.statCountLabel.textContent = '轄下行政區';
+        el.statCount.textContent = `${townCount} 個`;
+        el.hintText.textContent = '提示：點擊淡色縣市可快速切換，或按「返回全台縣市」';
+        el.listTitle.textContent = `${countyName} 行政區`;
+
+        el.breadcrumbSep.classList.remove('hidden');
+        el.breadcrumbCurrent.classList.remove('hidden');
+        el.breadcrumbCurrent.textContent = countyName;
+        el.btnReset.classList.remove('hidden');
+
+      } else {
+        el.viewBadge.textContent = '縣市層';
+        el.viewBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-sky-100 text-sky-700 border border-sky-200';
+        el.statLayer.textContent = '全台縣市層';
+        el.statCountLabel.textContent = '縣市數量';
+        el.statCount.textContent = `${state.countiesGeo.features.length} 個`;
+        el.hintText.textContent = '提示：點擊任一縣市可平滑下鑽檢視轄下行政區';
+        el.listTitle.textContent = '縣市清單';
+
+        el.breadcrumbSep.classList.add('hidden');
+        el.breadcrumbCurrent.classList.add('hidden');
+        el.btnReset.classList.add('hidden');
+      }
+
+      renderRegionList();
+    }
+
+    function renderRegionList() {
+      const q = state.searchQuery.trim().toLowerCase();
+      let items = [];
+
+      if (state.showAllTowns) {
+        items = state.townsGeo.features.map((f) => ({
+          type: 'town',
+          name: getTownName(f),
+          sub: getCountyName(f),
+          code: getTownCode(f),
+          feature: f,
+        }));
+      } else if (state.selectedCounty) {
+        items = state.townsGeo.features
+          .filter((t) => isTownInCounty(t, state.selectedCounty))
+          .map((f) => ({
+            type: 'town',
+            name: getTownName(f),
+            sub: getCountyName(state.selectedCounty),
+            code: getTownCode(f),
+            feature: f,
+          }));
+      } else {
+        items = state.countiesGeo.features.map((f) => ({
+          type: 'county',
+          name: getCountyName(f),
+          sub: '點擊下鑽',
+          code: getCountyCode(f),
+          feature: f,
+        }));
+      }
+
+      // 依代碼或名稱排序
+      items.sort((a, b) => String(a.code).localeCompare(String(b.code)));
+
+      if (q) {
+        items = items.filter(
+          (item) =>
+            item.name.toLowerCase().includes(q) ||
+            item.sub.toLowerCase().includes(q) ||
+            String(item.code).toLowerCase().includes(q)
+        );
+      }
+
+      el.listBadge.textContent = items.length;
+      el.regionList.innerHTML = '';
+
+      if (items.length === 0) {
+        el.regionList.innerHTML = `<li class="py-8 text-center text-sm text-slate-400">找不到符合「${state.searchQuery}」的項目</li>`;
+        return;
+      }
+
+      const fragment = document.createDocumentFragment();
+      items.forEach((item) => {
+        const li = document.createElement('li');
+        li.className = 'flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-sky-50 cursor-pointer transition-colors group';
+
+        li.innerHTML = `
+          <div class="min-w-0 pr-2">
+            <div class="text-sm font-medium text-slate-800 group-hover:text-sky-700 truncate">${item.name}</div>
+            <div class="text-xs text-slate-400 truncate">${item.sub}</div>
+          </div>
+          <span class="text-xs font-mono text-slate-500 bg-slate-100 group-hover:bg-sky-100 group-hover:text-sky-700 px-2 py-0.5 rounded-md shrink-0">
+            ${item.code || '-'}
+          </span>
+        `;
+
+        // 滑鼠移入清單項目時，同步高亮地圖上的對應區域
+        li.addEventListener('mouseenter', () => {
+          const targetPath = baseLayer.select(`path[data-code="${item.code}"]`);
+          if (!targetPath.empty()) {
+            targetPath.attr('fill', '#0284c7').attr('stroke', '#0f172a').attr('stroke-width', '1.4px');
+            targetPath.raise();
+          }
+        });
+
+        li.addEventListener('mouseleave', () => {
+          const targetPath = baseLayer.select(`path[data-code="${item.code}"]`);
+          if (!targetPath.empty()) {
+            targetPath.attr('fill', null).attr('stroke', null).attr('stroke-width', null);
+          }
+          // 若重新渲染過顏色需要回復，直接交給 CSS class 或重設 fill
+          renderMapFillRestore(item.code);
+        });
+
+        li.addEventListener('click', () => {
+          if (item.type === 'county') {
+            drillDownToCounty(item.feature);
+          }
+        });
+
+        fragment.appendChild(li);
+      });
+
+      el.regionList.appendChild(fragment);
+    }
+
+    function renderMapFillRestore(code) {
+      const targetPath = baseLayer.select(`path[data-code="${code}"]`);
+      if (targetPath.empty()) return;
+      const idx = baseLayer.selectAll('path').nodes().indexOf(targetPath.node());
+      const palette = state.selectedCounty || state.showAllTowns ? townColors : countyColors;
+      targetPath.attr('fill', palette[Math.max(idx, 0) % palette.length]);
+    }
+
+    // =========================================================================
+    // 8. 事件綁定與視窗縮放適應
+    // =========================================================================
+    el.btnReset.addEventListener('click', resetToAllCounties);
+    el.breadcrumbRoot.addEventListener('click', resetToAllCounties);
+    el.btnRetry.addEventListener('click', loadData);
+
+    el.toggleAllTowns.addEventListener('change', (e) => {
+      state.showAllTowns = e.target.checked;
+      if (state.showAllTowns) {
+        state.selectedCounty = null;
+      }
+      state.searchQuery = '';
+      el.searchInput.value = '';
+      hideTooltip();
+      renderMap(true);
+      updateUIState();
+    });
+
+    el.searchInput.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      renderRegionList();
+    });
+
+    // 視窗尺寸變更時，自動重新貼合置中
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (state.countiesGeo) {
+          const fitTarget = state.selectedCounty && !state.showAllTowns ? state.selectedCounty : state.countiesGeo;
+          const targetTransform = computeFitTransform(fitTarget, state.selectedCounty ? 36 : 24);
+          zoomGroup
+            .transition()
+            .duration(250)
+            .attr('transform', `translate(${targetTransform.x}, ${targetTransform.y}) scale(${targetTransform.k})`);
+        }
+      }, 150);
+    });
+
+    // 啟動載入
+    loadData();
+  </script>
+</body>
+</html>
